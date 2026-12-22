@@ -21,108 +21,116 @@ data class QueueStatus(
 
 class QueueManager(context: Context) {
 
+    companion object {
+        const val PENDING = "PENDING"
+        const val PROCESSING = "PROCESSING"
+        const val COMPLETED = "COMPLETED"
+        const val FAILED = "FAILED"
+        const val UNKNOWN = "UNKNOWN"
+        const val CANCELLED = "CANCELLED"
+    }
+
     private val prefs = context.getSharedPreferences(
         "CIP_NET_ULTRA_QUEUE",
         Context.MODE_PRIVATE
     )
 
-    companion object {
-        private const val QUEUE_KEY = "operations"
+    private val lock = Any()
 
-        const val PENDING = "PENDING"
-        const val PROCESSING = "PROCESSING"
-        const val COMPLETED = "COMPLETED"
-        const val FAILED = "FAILED"
-    }
-
-    private fun load(): JSONArray {
+    private fun readOperations(): JSONArray {
+        val raw = prefs.getString("operations", "[]") ?: "[]"
         return try {
-            JSONArray(prefs.getString(QUEUE_KEY, "[]"))
-        } catch (_: Exception) {
+            JSONArray(raw)
+        } catch (e: Exception) {
             JSONArray()
         }
     }
 
-    private fun save(data: JSONArray): Boolean {
+    private fun saveOperations(array: JSONArray): Boolean {
         return prefs.edit()
-            .putString(QUEUE_KEY, data.toString())
+            .putString("operations", array.toString())
             .commit()
     }
 
-    private fun timestamp(): Long = System.currentTimeMillis()
-
-    @Synchronized
     fun addOperation(
         phone: String,
         amount: Double,
         megabytes: String
-    ): QueueResult {
+    ): QueueResult = synchronized(lock) {
 
-        val number = phone.trim()
-        val mb = megabytes.trim()
+        val cleanPhone = phone.trim()
 
-        if (!number.matches(Regex("^\\+?[0-9]{9,15}$"))) {
-            return QueueResult(false, "Número inválido.")
+        if (cleanPhone.length < 9) {
+            return@synchronized QueueResult(false, "Número inválido.")
         }
 
-        if (amount <= 0 || amount.isNaN() || amount.isInfinite()) {
-            return QueueResult(false, "Valor inválido.")
+        if (amount <= 0) {
+            return@synchronized QueueResult(false, "Valor inválido.")
         }
 
-        if (mb.isBlank()) {
-            return QueueResult(false, "Quantidade de MB inválida.")
+        if (megabytes.isBlank()) {
+            return@synchronized QueueResult(false, "Quantidade de megabytes inválida.")
         }
 
-        val queue = load()
+        val operations = readOperations()
 
-        val duplicate = (0 until queue.length()).any { index ->
-            val item = queue.getJSONObject(index)
+        for (i in 0 until operations.length()) {
+            val item = operations.optJSONObject(i) ?: continue
 
-            item.optString("phone") == number &&
-            item.optString("status") in listOf(PENDING, PROCESSING)
-        }
+            val samePhone = item.optString("phone") == cleanPhone
+            val status = item.optString("status")
 
-        if (duplicate) {
-            return QueueResult(
-                false,
-                "Este cliente já possui uma transferência pendente."
-            )
+            if (samePhone && (
+                status == PENDING ||
+                status == PROCESSING ||
+                status == UNKNOWN
+            )) {
+                return@synchronized QueueResult(
+                    false,
+                    "Este número já possui uma operação ativa."
+                )
+            }
         }
 
         val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
 
         val operation = JSONObject().apply {
             put("id", id)
-            put("phone", number)
+            put("phone", cleanPhone)
             put("amount", amount)
-            put("megabytes", mb)
+            put("megabytes", megabytes)
             put("status", PENDING)
             put("attempts", 0)
-            put("createdAt", timestamp())
-            put("updatedAt", timestamp())
+            put("createdAt", now)
+            put("updatedAt", now)
             put("error", "")
+            put("confirmationReference", "")
         }
 
-        queue.put(operation)
+        operations.put(operation)
 
-        return if (save(queue)) {
-            QueueResult(true, "Pedido adicionado à fila.", id)
-        } else {
-            QueueResult(false, "Erro ao guardar pedido.")
+        if (!saveOperations(operations)) {
+            return@synchronized QueueResult(
+                false,
+                "Erro ao guardar operação."
+            )
         }
+
+        QueueResult(true, "Operação adicionada à fila.", id)
     }
 
-    fun getAll(): List<JSONObject> {
-        val queue = load()
+    fun getAll(): List<JSONObject> = synchronized(lock) {
         val result = mutableListOf<JSONObject>()
+        val operations = readOperations()
 
-        for (i in 0 until queue.length()) {
-            result.add(queue.getJSONObject(i))
+        for (i in 0 until operations.length()) {
+            operations.optJSONObject(i)?.let {
+                result.add(JSONObject(it.toString()))
+            }
         }
 
-        return result.sortedBy {
-            it.optLong("createdAt")
-        }
+        result
     }
 
     fun getPending(): List<JSONObject> {
@@ -135,174 +143,208 @@ class QueueManager(context: Context) {
         return getPending().firstOrNull()
     }
 
-    @Synchronized
-    fun markProcessing(id: String): Boolean {
-        return update(id) { item ->
-
-            if (item.optString("status") != PENDING) {
-                return@update false
-            }
-
-            item.put("status", PROCESSING)
-            item.put(
-                "attempts",
-                item.optInt("attempts") + 1
-            )
-
-            true
-        }
-    }
-
-    @Synchronized
-    fun markCompleted(
-        id: String,
-        confirmationReference: String
-    ): Boolean {
-
-        if (confirmationReference.isBlank()) {
-            return false
-        }
-
-        return update(id) { item ->
-
-            if (item.optString("status") != PROCESSING) {
-                return@update false
-            }
-
-            item.put("status", COMPLETED)
-            item.put("confirmation", confirmationReference)
-
-            true
-        }
-    }
-
-    @Synchronized
-    fun markFailed(
-        id: String,
-        reason: String
-    ): Boolean {
-
-        return update(id) { item ->
-
-            if (item.optString("status") != PROCESSING) {
-                return@update false
-            }
-
-            item.put("status", FAILED)
-            item.put("error", reason)
-            true
-        }
-    }
-
-    @Synchronized
-    fun retry(id: String): Boolean {
-        return update(id) { item ->
-
-            if (item.optString("status") != FAILED) {
-                return@update false
-            }
-
-            item.put("status", PENDING)
-            item.put("error", "")
-            true
-        }
-    }
-
-    @Synchronized
-    fun cancel(id: String): Boolean {
-        return update(id) { item ->
-
-            if (item.optString("status") !in listOf(PENDING, FAILED)) {
-                return@update false
-            }
-
-            item.put("status", "CANCELLED")
-            true
-        }
-    }
-
-    @Synchronized
-    fun recoverInterruptedOperations(): Int {
-
-        val queue = load()
-        var recovered = 0
-
-        for (i in 0 until queue.length()) {
-            val item = queue.getJSONObject(i)
-
-            if (item.optString("status") == PROCESSING) {
-                item.put("status", PENDING)
-                item.put("error", "Processamento interrompido.")
-                item.put("updatedAt", timestamp())
-                recovered++
-            }
-        }
-
-        if (recovered > 0) {
-            save(queue)
-        }
-
-        return recovered
-    }
-
-    fun getStatus(): QueueStatus {
-
-        val items = getAll()
-
-        return QueueStatus(
-            pending = items.count { it.optString("status") == PENDING },
-            processing = items.count { it.optString("status") == PROCESSING },
-            completed = items.count { it.optString("status") == COMPLETED },
-            failed = items.count { it.optString("status") == FAILED },
-            total = items.size
-        )
-    }
-
     fun findById(id: String): JSONObject? {
         return getAll().firstOrNull {
             it.optString("id") == id
         }
     }
 
-    fun clearCompleted(): Boolean {
+    fun markProcessing(id: String): QueueResult =
+        updateOperation(id) { item ->
 
-        val queue = load()
-        val updated = JSONArray()
-
-        for (i in 0 until queue.length()) {
-            val item = queue.getJSONObject(i)
-
-            if (item.optString("status") != COMPLETED) {
-                updated.put(item)
+            if (item.optString("status") != PENDING) {
+                return@updateOperation "Operação não está pendente."
             }
+
+            item.put("status", PROCESSING)
+            item.put("attempts", item.optInt("attempts") + 1)
+            item.put("updatedAt", System.currentTimeMillis())
+            item.put("error", "")
+
+            null
         }
 
-        return save(updated)
+    fun markCompleted(
+        id: String,
+        confirmationReference: String
+    ): QueueResult = updateOperation(id) { item ->
+
+        if (item.optString("status") != PROCESSING) {
+            return@updateOperation "Operação não está em processamento."
+        }
+
+        if (confirmationReference.isBlank()) {
+            return@updateOperation "Referência de confirmação obrigatória."
+        }
+
+        item.put("status", COMPLETED)
+        item.put("confirmationReference", confirmationReference)
+        item.put("updatedAt", System.currentTimeMillis())
+
+        null
     }
 
-    @Synchronized
-    private fun update(
+    fun markFailed(
         id: String,
-        action: (JSONObject) -> Boolean
-    ): Boolean {
+        reason: String
+    ): QueueResult = updateOperation(id) { item ->
 
-        val queue = load()
+        if (item.optString("status") != PROCESSING) {
+            return@updateOperation "Operação não está em processamento."
+        }
 
-        for (i in 0 until queue.length()) {
-            val item = queue.getJSONObject(i)
+        item.put("status", FAILED)
+        item.put("error", reason)
+        item.put("updatedAt", System.currentTimeMillis())
 
-            if (item.optString("id") == id) {
+        null
+    }
 
-                if (!action(item)) {
-                    return false
+    fun markUnknown(
+        id: String,
+        reason: String
+    ): QueueResult = updateOperation(id) { item ->
+
+        if (item.optString("status") != PROCESSING) {
+            return@updateOperation "Operação não está em processamento."
+        }
+
+        item.put("status", UNKNOWN)
+        item.put("error", reason)
+        item.put("updatedAt", System.currentTimeMillis())
+
+        null
+    }
+
+    fun retry(id: String): QueueResult =
+        updateOperation(id) { item ->
+
+            if (item.optString("status") != FAILED) {
+                return@updateOperation "Só operações falhadas podem ser repetidas."
+            }
+
+            item.put("status", PENDING)
+            item.put("updatedAt", System.currentTimeMillis())
+            item.put("error", "")
+
+            null
+        }
+
+    fun cancel(id: String): QueueResult =
+        updateOperation(id) { item ->
+
+            val status = item.optString("status")
+
+            if (status != PENDING && status != FAILED) {
+                return@updateOperation "Esta operação não pode ser cancelada."
+            }
+
+            item.put("status", CANCELLED)
+            item.put("updatedAt", System.currentTimeMillis())
+
+            null
+        }
+
+    /**
+     * Operações interrompidas não são repetidas automaticamente.
+     * São marcadas como UNKNOWN para verificação manual.
+     */
+    fun recoverInterruptedOperations(): Int =
+        synchronized(lock) {
+
+            val operations = readOperations()
+            var changed = 0
+
+            for (i in 0 until operations.length()) {
+                val item = operations.optJSONObject(i) ?: continue
+
+                if (item.optString("status") == PROCESSING) {
+                    item.put("status", UNKNOWN)
+                    item.put(
+                        "error",
+                        "Processamento interrompido. Verifique antes de repetir."
+                    )
+                    item.put("updatedAt", System.currentTimeMillis())
+                    changed++
                 }
+            }
 
-                item.put("updatedAt", timestamp())
+            if (changed > 0) {
+                saveOperations(operations)
+            }
 
-                return save(queue)
+            changed
+        }
+
+    fun getStatus(): QueueStatus {
+        val all = getAll()
+
+        return QueueStatus(
+            pending = all.count { it.optString("status") == PENDING },
+            processing = all.count { it.optString("status") == PROCESSING },
+            completed = all.count { it.optString("status") == COMPLETED },
+            failed = all.count {
+                it.optString("status") == FAILED ||
+                it.optString("status") == UNKNOWN
+            },
+            total = all.size
+        )
+    }
+
+    fun clearCompleted(): Boolean = synchronized(lock) {
+        val operations = readOperations()
+        val remaining = JSONArray()
+
+        for (i in 0 until operations.length()) {
+            val item = operations.optJSONObject(i) ?: continue
+
+            if (item.optString("status") != COMPLETED) {
+                remaining.put(item)
             }
         }
 
-        return false
+        saveOperations(remaining)
+    }
+
+    private fun updateOperation(
+        id: String,
+        action: (JSONObject) -> String?
+    ): QueueResult = synchronized(lock) {
+
+        val operations = readOperations()
+        var found = false
+        var error: String? = null
+
+        for (i in 0 until operations.length()) {
+            val item = operations.optJSONObject(i) ?: continue
+
+            if (item.optString("id") == id) {
+                found = true
+                error = action(item)
+                break
+            }
+        }
+
+        if (!found) {
+            return@synchronized QueueResult(
+                false,
+                "Operação não encontrada.",
+                id
+            )
+        }
+
+        if (error != null) {
+            return@synchronized QueueResult(false, error, id)
+        }
+
+        if (!saveOperations(operations)) {
+            return@synchronized QueueResult(
+                false,
+                "Erro ao atualizar operação.",
+                id
+            )
+        }
+
+        QueueResult(true, "Operação atualizada.", id)
     }
 }
