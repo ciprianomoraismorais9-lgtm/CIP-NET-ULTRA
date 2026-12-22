@@ -274,4 +274,15 @@ class SalesManager(context: Context) {
             it.optString("status") == STATUS_COMPLETED
         }
     }
+}fun registerConfirmedSale(sale: JSONObject): Boolean {
+    val sales = loadSales()
+
+    val id = sale.optString("id")
+
+    if (id.isBlank() || getSaleById(id) != null) {
+        return false
+    }
+
+    sales.put(sale)
+    return saveSales(sales)
 }
