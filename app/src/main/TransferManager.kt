@@ -25,72 +25,68 @@ class TransferManager(context: Context) {
     private val simManager = SimManager(context)
     private val salesManager = SalesManager(context)
 
-    @Synchronized
     fun checkNextOperation(): TransferState {
 
         val operation = queueManager.getNext()
             ?: return TransferState(
-                ready = false,
-                message = "Não existem transferências pendentes."
+                false,
+                "Não existem operações pendentes."
             )
 
         val sim = simManager.getNextSim()
-
-        if (sim == null) {
-            return TransferState(
-                ready = false,
-                message = "Os dois cartões SIM atingiram o limite."
+            ?: return TransferState(
+                false,
+                "Limite dos dois cartões atingido."
             )
-        }
 
         return TransferState(
-            ready = true,
-            message = "Transferência disponível.",
-            operation = operation,
-            simNumber = sim
+            true,
+            "Operação pronta para iniciar.",
+            operation,
+            sim
         )
     }
 
-    @Synchronized
     fun beginOperation(id: String): TransferResult {
 
         val operation = queueManager.findById(id)
             ?: return TransferResult(
                 false,
-                "Operação não encontrada."
+                "Operação não encontrada.",
+                id
             )
 
         if (operation.optString("status") != QueueManager.PENDING) {
             return TransferResult(
                 false,
-                "Esta operação não está pendente."
+                "Esta operação não está pendente.",
+                id
             )
         }
 
-        if (operation.optInt("attempts") >= 3) {
+        val sim = simManager.getNextSim()
+
+        if (sim == null) {
             return TransferResult(
                 false,
-                "Limite de tentativas atingido."
+                "Os dois cartões atingiram o limite.",
+                id
             )
         }
 
-        if (simManager.getNextSim() == null) {
-            return TransferResult(
-                false,
-                "Os dois cartões SIM atingiram o limite."
+        val result = queueManager.markProcessing(id)
+
+        return if (result.success) {
+            TransferResult(
+                true,
+                "Operação iniciada. Utilize o SIM $sim.",
+                id
             )
-        }
-
-        val started = queueManager.markProcessing(id)
-
-        return if (started) {
-            TransferResult(true, "Operação iniciada.", id)
         } else {
-            TransferResult(false, "Não foi possível iniciar a operação.")
+            TransferResult(false, result.message, id)
         }
     }
 
-    @Synchronized
     fun confirmSuccessfulTransfer(
         id: String,
         simUsed: Int,
@@ -100,35 +96,43 @@ class TransferManager(context: Context) {
         if (confirmationReference.isBlank()) {
             return TransferResult(
                 false,
-                "Confirmação inválida."
+                "Informe a referência de confirmação.",
+                id
             )
         }
 
         if (simUsed !in 1..2) {
             return TransferResult(
                 false,
-                "Cartão SIM inválido."
+                "Cartão SIM inválido.",
+                id
             )
         }
 
         val operation = queueManager.findById(id)
-            ?: return TransferResult(false, "Operação não encontrada.")
+            ?: return TransferResult(
+                false,
+                "Operação não encontrada.",
+                id
+            )
 
         if (operation.optString("status") != QueueManager.PROCESSING) {
             return TransferResult(
                 false,
-                "A operação não está em processamento."
+                "A operação não está em processamento.",
+                id
             )
         }
 
         if (simManager.getNextSim() != simUsed) {
             return TransferResult(
                 false,
-                "O cartão SIM selecionado não corresponde à sequência."
+                "O cartão selecionado não corresponde à sequência.",
+                id
             )
         }
 
-        val date = SimpleDateFormat(
+        val data = SimpleDateFormat(
             "yyyy-MM-dd",
             Locale.getDefault()
         ).format(Date())
@@ -138,36 +142,46 @@ class TransferManager(context: Context) {
             put("numero", operation.optString("phone"))
             put("valor", operation.optDouble("amount"))
             put("mb", operation.optString("megabytes"))
-            put("data", date)
+            put("data", data)
             put("timestamp", System.currentTimeMillis())
             put("status", "COMPLETED")
             put("confirmation", confirmationReference)
             put("sim", simUsed)
         }
 
-        // Registar a venda primeiro.
-        if (!salesManager.registerConfirmedSale(sale)) {
+        // Primeiro regista a venda.
+        val saleSaved = salesManager.registerConfirmedSale(sale)
+
+        if (!saleSaved) {
             return TransferResult(
                 false,
-                "Não foi possível registar a venda."
+                "Não foi possível registar a venda. Verifique o histórico antes de repetir.",
+                id
             )
         }
 
-        // Atualizar a fila.
-        if (!queueManager.markCompleted(id, confirmationReference)) {
-            salesManager.deleteSale(id)
+        // Depois atualiza a fila.
+        val queueResult = queueManager.markCompleted(
+            id,
+            confirmationReference
+        )
 
+        if (!queueResult.success) {
             return TransferResult(
                 false,
-                "Não foi possível concluir a operação na fila."
+                "A venda foi registada, mas a fila não foi atualizada. Não repita a transferência.",
+                id
             )
         }
 
-        // Contabilizar a transferência no cartão SIM.
-        if (!simManager.registerSuccessfulTransfer(simUsed)) {
+        // Atualiza o contador do cartão utilizado.
+        val simUpdated = simManager.registerSuccessfulTransfer(simUsed)
+
+        if (!simUpdated) {
             return TransferResult(
                 false,
-                "Venda concluída, mas houve um erro ao atualizar o contador SIM."
+                "Venda concluída. Atenção: o contador do SIM precisa de verificação.",
+                id
             )
         }
 
@@ -178,19 +192,18 @@ class TransferManager(context: Context) {
         )
     }
 
-    @Synchronized
     fun reportFailure(
         id: String,
         reason: String
     ): TransferResult {
 
-        val failed = queueManager.markFailed(id, reason)
+        val result = queueManager.markFailed(id, reason)
 
-        return if (failed) {
-            TransferResult(true, "Falha registada.", id)
-        } else {
-            TransferResult(false, "Não foi possível registar a falha.")
-        }
+        return TransferResult(
+            result.success,
+            result.message,
+            id
+        )
     }
 
     fun getSimStatus(): SimStatus {
