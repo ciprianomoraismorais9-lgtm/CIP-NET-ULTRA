@@ -24,8 +24,6 @@ data class SalesSummary(
 
 class SalesManager(context: Context) {
 
-    private val database = DatabaseManager(context)
-
     companion object {
         private const val SALES_KEY = "sales_manager_records"
         private const val STATUS_PENDING = "PENDING"
@@ -38,19 +36,9 @@ class SalesManager(context: Context) {
         Context.MODE_PRIVATE
     )
 
-    private fun currentDate(): String {
-        return SimpleDateFormat(
-            "yyyy-MM-dd",
-            Locale.getDefault()
-        ).format(Date())
-    }
-
-    private fun currentDateTime(): String {
-        return SimpleDateFormat(
-            "yyyy-MM-dd HH:mm:ss",
-            Locale.getDefault()
-        ).format(Date())
-    }
+    private fun currentDate(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+            .format(Date())
 
     private fun loadSales(): JSONArray {
         return try {
@@ -60,8 +48,8 @@ class SalesManager(context: Context) {
         }
     }
 
-    private fun saveSales(sales: JSONArray) {
-        prefs.edit()
+    private fun saveSales(sales: JSONArray): Boolean {
+        return prefs.edit()
             .putString(SALES_KEY, sales.toString())
             .commit()
     }
@@ -77,26 +65,27 @@ class SalesManager(context: Context) {
         val mb = megabytes.trim()
 
         if (!phone.matches(Regex("^\\+?[0-9]{9,15}$"))) {
-            return SaleResult(false, "Número de telefone inválido.")
+            return SaleResult(false, "Número inválido.")
         }
 
         if (amount <= 0 || amount.isNaN() || amount.isInfinite()) {
-            return SaleResult(false, "Valor de venda inválido.")
+            return SaleResult(false, "Valor inválido.")
         }
 
         if (mb.isEmpty()) {
-            return SaleResult(false, "Quantidade de megabytes inválida.")
+            return SaleResult(false, "Megabytes inválidos.")
         }
 
-        val saleId = UUID.randomUUID().toString()
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
 
         val sale = JSONObject().apply {
-            put("id", saleId)
+            put("id", id)
             put("numero", phone)
             put("valor", amount)
             put("mb", mb)
             put("data", currentDate())
-            put("hora", currentDateTime())
+            put("timestamp", now)
             put("status", STATUS_PENDING)
         }
 
@@ -104,14 +93,10 @@ class SalesManager(context: Context) {
         sales.put(sale)
 
         if (!saveSales(sales)) {
-            return SaleResult(false, "Não foi possível guardar a venda.")
+            return SaleResult(false, "Erro ao guardar venda.")
         }
 
-        return SaleResult(
-            true,
-            "Venda registada com sucesso.",
-            saleId
-        )
+        return SaleResult(true, "Venda registada.", id)
     }
 
     fun getAllSales(): List<JSONObject> {
@@ -119,7 +104,7 @@ class SalesManager(context: Context) {
         val result = mutableListOf<JSONObject>()
 
         for (i in 0 until sales.length()) {
-            result.add(sales.getJSONObject(i))
+            sales.optJSONObject(i)?.let { result.add(it) }
         }
 
         return result
@@ -131,95 +116,107 @@ class SalesManager(context: Context) {
         }
     }
 
+    @Synchronized
+    fun registerConfirmedSale(sale: JSONObject): Boolean {
+        val id = sale.optString("id")
+
+        if (id.isBlank() || getSaleById(id) != null) {
+            return false
+        }
+
+        val confirmed = JSONObject(sale.toString())
+        confirmed.put("status", STATUS_COMPLETED)
+
+        if (!confirmed.has("timestamp")) {
+            confirmed.put("timestamp", System.currentTimeMillis())
+        }
+
+        val sales = loadSales()
+        sales.put(confirmed)
+
+        return saveSales(sales)
+    }
+
     fun getSalesByDate(date: String): List<JSONObject> {
         return getAllSales().filter {
             it.optString("data") == date
         }
     }
 
-    fun getTodaySales(): List<JSONObject> {
-        return getSalesByDate(currentDate())
-    }
+    fun getTodaySales(): List<JSONObject> =
+        getSalesByDate(currentDate())
 
     @Synchronized
-    fun markAsCompleted(id: String): Boolean {
-        return updateStatus(id, STATUS_COMPLETED)
-    }
+    fun markAsCompleted(id: String): Boolean =
+        updateStatus(id, STATUS_COMPLETED)
 
     @Synchronized
-    fun markAsCancelled(id: String): Boolean {
-        return updateStatus(id, STATUS_CANCELLED)
-    }
+    fun markAsCancelled(id: String): Boolean =
+        updateStatus(id, STATUS_CANCELLED)
 
-    @Synchronized
-    private fun updateStatus(
-        id: String,
-        newStatus: String
-    ): Boolean {
-
+    private fun updateStatus(id: String, status: String): Boolean {
         val sales = loadSales()
         var found = false
 
         for (i in 0 until sales.length()) {
-            val sale = sales.getJSONObject(i)
+            val sale = sales.optJSONObject(i) ?: continue
 
             if (sale.optString("id") == id) {
-
                 if (sale.optString("status") != STATUS_PENDING) {
                     return false
                 }
 
-                sale.put("status", newStatus)
-                sale.put("updatedAt", currentDateTime())
-
+                sale.put("status", status)
+                sale.put("updatedAt", System.currentTimeMillis())
                 found = true
                 break
             }
         }
 
-        if (!found) return false
-
-        return saveSales(sales)
+        return found && saveSales(sales)
     }
 
     fun getSummary(date: String = currentDate()): SalesSummary {
-
         val sales = getSalesByDate(date)
 
         val completed = sales.filter {
             it.optString("status") == STATUS_COMPLETED
         }
 
-        val pending = sales.count {
-            it.optString("status") == STATUS_PENDING
-        }
-
-        val cancelled = sales.count {
-            it.optString("status") == STATUS_CANCELLED
-        }
-
-        val total = completed.sumOf {
-            it.optDouble("valor", 0.0)
-        }
-
         return SalesSummary(
-            totalSales = total,
+            totalSales = completed.sumOf {
+                it.optDouble("valor")
+            },
             totalTransactions = sales.size,
             completedSales = completed.size,
-            pendingSales = pending,
-            cancelledSales = cancelled
+            pendingSales = sales.count {
+                it.optString("status") == STATUS_PENDING
+            },
+            cancelledSales = sales.count {
+                it.optString("status") == STATUS_CANCELLED
+            }
         )
     }
 
-    fun getTotalRevenue(): Double {
-        return getAllSales()
-            .filter {
-                it.optString("status") == STATUS_COMPLETED
-            }
-            .sumOf {
-                it.optDouble("valor", 0.0)
-            }
-    }
+    fun getTotalRevenue(): Double =
+        getCompletedSales().sumOf {
+            it.optDouble("valor")
+        }
+
+    fun getDailyRevenue(date: String): Double =
+        getSalesByDate(date)
+            .filter { it.optString("status") == STATUS_COMPLETED }
+            .sumOf { it.optDouble("valor") }
+
+    fun getPendingSales(): List<JSONObject> =
+        getAllSales().filter {
+            it.optString("status") == STATUS_PENDING
+        }
+
+    fun getCompletedSales(): List<JSONObject> =
+        getAllSales().filter {
+            it.optString("status") == STATUS_COMPLETED
+        }
 
     fun searchSales(query: String): List<JSONObject> {
         val search = query.trim().lowercase(Locale.ROOT)
@@ -233,13 +230,12 @@ class SalesManager(context: Context) {
     }
 
     fun deleteSale(id: String): Boolean {
-
         val old = loadSales()
         val updated = JSONArray()
         var found = false
 
         for (i in 0 until old.length()) {
-            val sale = old.getJSONObject(i)
+            val sale = old.optJSONObject(i) ?: continue
 
             if (sale.optString("id") == id) {
                 found = true
@@ -248,41 +244,6 @@ class SalesManager(context: Context) {
             }
         }
 
-        if (!found) return false
-
-        return saveSales(updated)
+        return found && saveSales(updated)
     }
-
-    fun getDailyRevenue(date: String): Double {
-        return getSalesByDate(date)
-            .filter {
-                it.optString("status") == STATUS_COMPLETED
-            }
-            .sumOf {
-                it.optDouble("valor", 0.0)
-            }
-    }
-
-    fun getPendingSales(): List<JSONObject> {
-        return getAllSales().filter {
-            it.optString("status") == STATUS_PENDING
-        }
-    }
-
-    fun getCompletedSales(): List<JSONObject> {
-        return getAllSales().filter {
-            it.optString("status") == STATUS_COMPLETED
-        }
-    }
-}fun registerConfirmedSale(sale: JSONObject): Boolean {
-    val sales = loadSales()
-
-    val id = sale.optString("id")
-
-    if (id.isBlank() || getSaleById(id) != null) {
-        return false
-    }
-
-    sales.put(sale)
-    return saveSales(sales)
 }
