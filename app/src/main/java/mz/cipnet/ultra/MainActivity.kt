@@ -1,415 +1,520 @@
 package mz.cipnet.ultra
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.graphics.Color
 import android.view.Gravity
-import android.view.View
 import android.widget.*
-import android.text.InputType
-import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
-    private val black = Color.rgb(15, 15, 15)
-    private val red = Color.rgb(220, 20, 40)
-    private val white = Color.WHITE
-    private val gray = Color.rgb(35, 35, 35)
+    private val preto = Color.rgb(15, 15, 15)
+    private val vermelho = Color.rgb(220, 20, 40)
+    private val branco = Color.WHITE
+    private val cinza = Color.rgb(38, 38, 38)
 
-    private lateinit var main: LinearLayout
+    private val prefs by lazy {
+        getSharedPreferences("CIP_NET_DATA", MODE_PRIVATE)
+    }
 
-    private val prices = linkedMapOf(
-        "10 MT" to "450 MB",
-        "13 MT" to "500 MB",
-        "15 MT" to "620 MB",
-        "20 MT" to "900 MB",
-        "24 MT" to "1024 MB",
-        "30 MT" to "1240 MB",
-        "35 MT" to "1450 MB",
-        "40 MT" to "1800 MB",
-        "60 MT" to "2700 MB"
-    )
+    private lateinit var content: LinearLayout
 
-    private val queue = mutableListOf<String>()
-    private val history = mutableListOf<String>()
+    private val fila = mutableListOf<JSONObject>()
+    private val historico = mutableListOf<JSONObject>()
+    private val clientes = mutableListOf<String>()
+    private val precos = linkedMapOf<String, String>()
+
+    private var administrador = "CIP NET"
+    private var senha = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showHome()
+
+        carregarDados()
+        inicio()
     }
 
-    private fun setup(title: String) {
-        main = LinearLayout(this)
-        main.orientation = LinearLayout.VERTICAL
-        main.setBackgroundColor(black)
+    private fun carregarDados() {
+        fun lerLista(chave: String): MutableList<JSONObject> {
+            val lista = mutableListOf<JSONObject>()
+            try {
+                val array = JSONArray(prefs.getString(chave, "[]"))
+                for (i in 0 until array.length()) {
+                    lista.add(array.getJSONObject(i))
+                }
+            } catch (_: Exception) {}
+            return lista
+        }
 
-        val header = TextView(this)
-        header.text = "CIP NET SERVICES 🇲🇿\n$title"
-        header.textSize = 21f
-        header.setTextColor(white)
-        header.gravity = Gravity.CENTER
-        header.setPadding(12, 22, 12, 22)
-        header.setBackgroundColor(red)
+        fila.addAll(lerLista("fila"))
+        historico.addAll(lerLista("historico"))
 
-        main.addView(header)
+        try {
+            val array = JSONArray(prefs.getString("clientes", "[]"))
+            for (i in 0 until array.length()) {
+                clientes.add(array.getString(i))
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val obj = JSONObject(prefs.getString("precos", "{}"))
+            obj.keys().forEach {
+                precos[it] = obj.getString(it)
+            }
+        } catch (_: Exception) {}
+
+        if (precos.isEmpty()) {
+            precos["10 MT"] = "450 MB"
+            precos["13 MT"] = "500 MB"
+            precos["15 MT"] = "620 MB"
+            precos["20 MT"] = "900 MB"
+            precos["24 MT"] = "1024 MB"
+            precos["30 MT"] = "1240 MB"
+            precos["35 MT"] = "1450 MB"
+            precos["40 MT"] = "1800 MB"
+            precos["60 MT"] = "2700 MB"
+        }
+
+        administrador = prefs.getString("admin", "CIP NET") ?: "CIP NET"
+        senha = prefs.getString("senha", "") ?: ""
+    }
+
+    private fun guardarDados() {
+        val f = JSONArray()
+        fila.forEach { f.put(it) }
+
+        val h = JSONArray()
+        historico.forEach { h.put(it) }
+
+        val c = JSONArray()
+        clientes.forEach { c.put(it) }
+
+        val p = JSONObject()
+        precos.forEach { (k, v) -> p.put(k, v) }
+
+        prefs.edit()
+            .putString("fila", f.toString())
+            .putString("historico", h.toString())
+            .putString("clientes", c.toString())
+            .putString("precos", p.toString())
+            .putString("admin", administrador)
+            .putString("senha", senha)
+            .apply()
+    }
+
+    private fun criarTela(titulo: String) {
+        val raiz = LinearLayout(this)
+        raiz.orientation = LinearLayout.VERTICAL
+        raiz.setBackgroundColor(preto)
+
+        val cabecalho = TextView(this)
+        cabecalho.text = "CIP NET SERVICES 🇲🇿\n$titulo"
+        cabecalho.textSize = 21f
+        cabecalho.setTextColor(branco)
+        cabecalho.gravity = Gravity.CENTER
+        cabecalho.setPadding(12, 22, 12, 22)
+        cabecalho.setBackgroundColor(vermelho)
+
+        raiz.addView(cabecalho)
 
         val scroll = ScrollView(this)
-        val content = LinearLayout(this)
+        content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
-        content.setPadding(16, 15, 16, 15)
+        content.setPadding(16, 16, 16, 25)
 
         scroll.addView(content)
-        main.addView(
+
+        raiz.addView(
             scroll,
-            LinearLayout.LayoutParams(
-                -1, 0, 1f
-            )
+            LinearLayout.LayoutParams(-1, 0, 1f)
         )
 
-        setContentView(main)
-
-        currentContent = content
+        setContentView(raiz)
     }
 
-    private lateinit var currentContent: LinearLayout
-
-    private fun text(value: String, size: Float = 16f) {
+    private fun texto(valor: String, tamanho: Float = 16f) {
         val t = TextView(this)
-        t.text = value
-        t.textSize = size
-        t.setTextColor(white)
+        t.text = valor
+        t.textSize = tamanho
+        t.setTextColor(branco)
         t.setPadding(8, 12, 8, 12)
-        currentContent.addView(t)
+        content.addView(t)
     }
 
-    private fun button(
-        name: String,
-        action: () -> Unit
-    ) {
+    private fun botao(nome: String, acao: () -> Unit) {
         val b = Button(this)
-        b.text = name
-        b.textSize = 15f
-        b.setTextColor(white)
-        b.setBackgroundColor(red)
+        b.text = nome
+        b.textSize = 14f
+        b.setTextColor(branco)
+        b.setBackgroundColor(vermelho)
 
-        val params = LinearLayout.LayoutParams(
-            -1, -2
-        )
-        params.setMargins(0, 6, 0, 6)
+        val lp = LinearLayout.LayoutParams(-1, -2)
+        lp.setMargins(0, 5, 0, 5)
 
-        currentContent.addView(b, params)
-        b.setOnClickListener { action() }
+        content.addView(b, lp)
+        b.setOnClickListener { acao() }
     }
 
-    private fun field(hint: String): EditText {
+    private fun campo(dica: String): EditText {
         val e = EditText(this)
-        e.hint = hint
+        e.hint = dica
         e.setHintTextColor(Color.LTGRAY)
-        e.setTextColor(white)
+        e.setTextColor(branco)
         e.setSingleLine(true)
-        e.setPadding(12, 12, 12, 12)
-        e.setBackgroundColor(gray)
+        e.setPadding(12, 10, 12, 10)
+        e.setBackgroundColor(cinza)
 
-        val params = LinearLayout.LayoutParams(
-            -1, -2
-        )
-        params.setMargins(0, 6, 0, 6)
+        val lp = LinearLayout.LayoutParams(-1, -2)
+        lp.setMargins(0, 6, 0, 6)
 
-        currentContent.addView(e, params)
+        content.addView(e, lp)
         return e
     }
 
-    private fun showHome() {
-        setup("ULTRA • PAINEL PRINCIPAL")
+    private fun inicio() {
+        criarTela("ULTRA • PAINEL PRINCIPAL")
 
-        text("🔥 BEM-VINDO AO CIP NET ULTRA", 20f)
+        texto("🔥 BEM-VINDO, $administrador", 20f)
 
-        text("PAINEL DE CONTROLO", 17f)
+        val hoje = java.text.SimpleDateFormat(
+            "yyyy-MM-dd",
+            java.util.Locale.getDefault()
+        ).format(java.util.Date())
 
-        text("💰 Vendas hoje: ${history.size} operações")
+        val vendasHoje = historico
+            .filter { it.optString("data") == hoje }
+            .sumOf { it.optDouble("valor", 0.0) }
 
-        text("📦 Transferências na fila: ${queue.size}")
+        val comprasHoje = prefs.getFloat("compras_$hoje", 0f)
 
-        text("🌐 Pacotes disponíveis: ${prices.size}")
+        texto("━━━━━━━━━━━━━━━━━━━━")
+        texto("💰 VENDAS DE HOJE: ${vendasHoje.toInt()} MT", 18f)
+        texto("📥 COMPRAS DE HOJE: ${comprasHoje.toInt()} MT", 18f)
+        texto("📦 TRANSFERÊNCIAS NA FILA: ${fila.size}", 18f)
+        texto("👥 CLIENTES: ${clientes.size}", 18f)
+        texto("📊 TOTAL DE OPERAÇÕES: ${historico.size}", 18f)
+        texto("━━━━━━━━━━━━━━━━━━━━")
 
-        text("━━━━━━━━━━━━━━━━━━━━")
+        botao("📲 TRANSFERIR MEGABYTES") { transferir() }
+        botao("📋 FILA DE TRANSFERÊNCIAS") { mostrarFila() }
+        botao("📦 TABELA DE PREÇOS") { mostrarPrecos() }
+        botao("👥 GESTÃO DE CLIENTES") { mostrarClientes() }
+        botao("📜 HISTÓRICO") { mostrarHistorico() }
+        botao("💰 REGISTAR COMPRAS") { registarCompra() }
+        botao("📊 RELATÓRIOS FINANCEIROS") { relatorios() }
+        botao("⚙️ DEFINIÇÕES") { definicoes() }
 
-        button("📲 TRANSFERIR MEGABYTES") {
-            showTransfer()
-        }
-
-        button("📋 FILA DE TRANSFERÊNCIAS") {
-            showQueue()
-        }
-
-        button("💰 VENDAS E FINANÇAS") {
-            showSales()
-        }
-
-        button("📦 TABELA DE PREÇOS") {
-            showPrices()
-        }
-
-        button("👥 CLIENTES") {
-            showClients()
-        }
-
-        button("📜 HISTÓRICO") {
-            showHistory()
-        }
-
-        button("📊 RELATÓRIOS") {
-            showReports()
-        }
-
-        button("⚙️ DEFINIÇÕES") {
-            showSettings()
-        }
-
-        text("CIP NET ULTRA 🇲🇿")
-        text("Sistema de gestão de megabytes")
+        texto("CIP NET ULTRA 🇲🇿")
+        texto("Sistema de gestão de megabytes")
     }
 
-    private fun showTransfer() {
-        setup("TRANSFERÊNCIA DE MEGABYTES")
+    private fun transferir() {
+        criarTela("NOVA TRANSFERÊNCIA")
 
-        text("📲 NOVA TRANSFERÊNCIA", 20f)
+        texto("📲 DADOS DA VENDA", 20f)
 
-        val number = field("Número do cliente")
+        val numero = campo("Número do cliente")
+        val valor = campo("Valor em MT")
+        val mb = campo("Quantidade de MB")
 
-        val amount = field("Valor em MT")
+        botao("ADICIONAR À FILA") {
+            val n = numero.text.toString().trim()
+            val v = valor.text.toString().toDoubleOrNull()
+            val m = mb.text.toString().trim()
 
-        val megas = field("Quantidade de MB")
+            if (n.isEmpty() || v == null || v <= 0 || m.isEmpty()) {
+                aviso("Preencha corretamente todos os campos.")
+                return@botao
+            }
 
-        button("ADICIONAR À FILA") {
+            val item = JSONObject()
+            item.put("numero", n)
+            item.put("valor", v)
+            item.put("mb", m)
+            item.put("data", dataAtual())
 
-            val n = number.text.toString()
-            val a = amount.text.toString()
-            val m = megas.text.toString()
+            fila.add(item)
+            guardarDados()
 
-            if (n.isEmpty() || a.isEmpty() || m.isEmpty()) {
-                Toast.makeText(
-                    this,
-                    "Preencha todos os campos",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
+            aviso("Venda adicionada à fila!")
+            mostrarFila()
+        }
 
-                queue.add("$n | $a MT | $m MB")
+        botao("VOLTAR") { inicio() }
+    }
 
-                Toast.makeText(
-                    this,
-                    "Adicionado à fila!",
-                    Toast.LENGTH_SHORT
-                ).show()
+    private fun mostrarFila() {
+        criarTela("FILA DE TRANSFERÊNCIAS")
 
-                showQueue()
+        texto("📋 OPERAÇÕES PENDENTES", 20f)
+
+        if (fila.isEmpty()) {
+            texto("Não existem operações pendentes.")
+        }
+
+        fila.toList().forEachIndexed { index, item ->
+
+            texto(
+                "${index + 1}. ${item.optString("numero")}\n" +
+                "${item.optString("valor")} MT • ${item.optString("mb")} MB"
+            )
+
+            botao("MARCAR COMO CONCLUÍDA") {
+                val concluida = fila.removeAt(index)
+                historico.add(concluida)
+                guardarDados()
+                mostrarFila()
+            }
+
+            botao("CANCELAR OPERAÇÃO") {
+                fila.removeAt(index)
+                guardarDados()
+                mostrarFila()
             }
         }
 
-        button("VOLTAR AO INÍCIO") {
-            showHome()
-        }
+        botao("VOLTAR") { inicio() }
     }
 
-    private fun showQueue() {
-        setup("FILA DE TRANSFERÊNCIAS")
+    private fun mostrarPrecos() {
+        criarTela("TABELA DE PREÇOS")
 
-        text("📋 OPERAÇÕES PENDENTES", 20f)
+        texto("📦 PACOTES DISPONÍVEIS", 20f)
 
-        if (queue.isEmpty()) {
-            text("Não existem transferências na fila.")
-        }
+        precos.forEach { (preco, mb) ->
+            texto("💰 $preco = $mb")
 
-        queue.forEachIndexed { index, item ->
+            botao("EDITAR $preco") {
+                editarPreco(preco, mb)
+            }
 
-            text("${index + 1}. $item")
-
-            button("REGISTAR COMO CONCLUÍDA") {
-
-                history.add(item)
-                queue.removeAt(index)
-                showQueue()
+            botao("ELIMINAR $preco") {
+                precos.remove(preco)
+                guardarDados()
+                mostrarPrecos()
             }
         }
 
-        button("VOLTAR") {
-            showHome()
+        botao("➕ ADICIONAR PACOTE") {
+            editarPreco("", "")
         }
+
+        botao("VOLTAR") { inicio() }
     }
 
-    private fun showPrices() {
-        setup("TABELA DE PREÇOS")
+    private fun editarPreco(chave: String, valor: String) {
+        val caixa = LinearLayout(this)
+        caixa.orientation = LinearLayout.VERTICAL
+        caixa.setPadding(20, 10, 20, 10)
 
-        text("📦 PREÇOS DOS MEGABYTES", 20f)
+        val preco = EditText(this)
+        preco.hint = "Preço em MT"
+        preco.setText(chave.replace(" MT", ""))
 
-        prices.forEach { (price, data) ->
-            text("💰 $price  =  $data")
-        }
+        val mb = EditText(this)
+        mb.hint = "Quantidade de MB"
+        mb.setText(valor.replace(" MB", ""))
 
-        button("➕ ADICIONAR PACOTE") {
+        caixa.addView(preco)
+        caixa.addView(mb)
 
-            val price = EditText(this)
-            price.hint = "Preço em MT"
-
-            val mb = EditText(this)
-            mb.hint = "Quantidade de MB"
-
-            val box = LinearLayout(this)
-            box.orientation = LinearLayout.VERTICAL
-            box.addView(price)
-            box.addView(mb)
-
-            android.app.AlertDialog.Builder(this)
-                .setTitle("Novo pacote")
-                .setView(box)
-                .setPositiveButton("GUARDAR") { _, _ ->
-
-                    if (price.text.isNotEmpty() &&
-                        mb.text.isNotEmpty()
-                    ) {
-                        prices["${price.text} MT"] =
-                            "${mb.text} MB"
-
-                        showPrices()
-                    }
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
-        }
-
-        button("VOLTAR") {
-            showHome()
-        }
-    }
-
-    private fun showClients() {
-        setup("GESTÃO DE CLIENTES")
-
-        text("👥 ÁREA DE CLIENTES", 20f)
-
-        text("Os clientes poderão ser geridos nesta área.")
-
-        button("VOLTAR") {
-            showHome()
-        }
-    }
-
-    private fun showHistory() {
-        setup("HISTÓRICO DE VENDAS")
-
-        text("📜 OPERAÇÕES REGISTADAS", 20f)
-
-        if (history.isEmpty()) {
-            text("Ainda não existem vendas registadas.")
-        }
-
-        history.forEach {
-            text("✅ $it")
-        }
-
-        button("VOLTAR") {
-            showHome()
-        }
-    }
-
-    private fun showSales() {
-        setup("VENDAS E FINANÇAS")
-
-        text("💰 CONTROLO FINANCEIRO", 20f)
-
-        text("Total de operações: ${history.size}")
-
-        text("Transferências pendentes: ${queue.size}")
-
-        text("Pacotes disponíveis: ${prices.size}")
-
-        text("Os valores financeiros serão calculados a partir das vendas registadas.")
-
-        button("VOLTAR") {
-            showHome()
-        }
-    }
-
-    private fun showReports() {
-        setup("RELATÓRIOS")
-
-        text("📊 RELATÓRIOS DE ACTIVIDADE", 20f)
-
-        text("Operações concluídas: ${history.size}")
-
-        text("Operações pendentes: ${queue.size}")
-
-        text("Pacotes cadastrados: ${prices.size}")
-
-        button("VOLTAR") {
-            showHome()
-        }
-    }
-
-    private fun showSettings() {
-        setup("DEFINIÇÕES")
-
-        text("⚙️ CONFIGURAÇÕES DO SISTEMA", 20f)
-
-        button("👤 PERFIL DO ADMINISTRADOR") {
-            settingDialog("Nome do administrador")
-        }
-
-        button("💰 CONFIGURAÇÃO DE VENDAS") {
-            settingDialog("Margem de lucro")
-        }
-
-        button("📲 CONFIGURAÇÃO DE TRANSFERÊNCIAS") {
-            settingDialog("Parâmetros de transferência")
-        }
-
-        button("🔔 NOTIFICAÇÕES") {
-            settingDialog("Notificações")
-        }
-
-        button("🔐 SEGURANÇA") {
-            settingDialog("Palavra-passe")
-        }
-
-        button("💾 CÓPIA DE SEGURANÇA") {
-            Toast.makeText(
-                this,
-                "Configuração de backup por implementar",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-
-        button("ℹ️ SOBRE O APLICATIVO") {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("CIP NET ULTRA")
-                .setMessage(
-                    "CIP NET SERVICES 🇲🇿\nVersão 1.0\nSistema de gestão de megabytes."
-                )
-                .setPositiveButton("OK", null)
-                .show()
-        }
-
-        button("VOLTAR AO INÍCIO") {
-            showHome()
-        }
-    }
-
-    private fun settingDialog(title: String) {
-        val input = EditText(this)
-        input.hint = "Introduza o valor"
-
-        android.app.AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(input)
+        AlertDialog.Builder(this)
+            .setTitle("Configurar pacote")
+            .setView(caixa)
             .setPositiveButton("GUARDAR") { _, _ ->
 
-                Toast.makeText(
-                    this,
-                    "Configuração recebida",
-                    Toast.LENGTH_SHORT
-                ).show()
+                val p = preco.text.toString().toDoubleOrNull()
+                val m = mb.text.toString().trim()
+
+                if (p != null && p > 0 && m.isNotEmpty()) {
+                    if (chave.isNotEmpty()) precos.remove(chave)
+                    precos["${p} MT"] = "$m MB"
+                    guardarDados()
+                    mostrarPrecos()
+                } else {
+                    aviso("Dados inválidos.")
+                }
             }
-            .setNegativeButton("Cancelar", null)
+            .setNegativeButton("CANCELAR", null)
             .show()
+    }
+
+    private fun mostrarClientes() {
+        criarTela("GESTÃO DE CLIENTES")
+
+        texto("👥 LISTA DE CLIENTES", 20f)
+
+        clientes.forEach {
+            texto("📱 $it")
+        }
+
+        botao("➕ ADICIONAR CLIENTE") {
+            val input = EditText(this)
+            input.hint = "Nome ou número do cliente"
+
+            AlertDialog.Builder(this)
+                .setTitle("Novo cliente")
+                .setView(input)
+                .setPositiveButton("GUARDAR") { _, _ ->
+                    val nome = input.text.toString().trim()
+                    if (nome.isNotEmpty()) {
+                        clientes.add(nome)
+                        guardarDados()
+                        mostrarClientes()
+                    }
+                }
+                .setNegativeButton("CANCELAR", null)
+                .show()
+        }
+
+        botao("VOLTAR") { inicio() }
+    }
+
+    private fun mostrarHistorico() {
+        criarTela("HISTÓRICO")
+
+        texto("📜 VENDAS CONCLUÍDAS", 20f)
+
+        if (historico.isEmpty()) {
+            texto("Ainda não existem vendas.")
+        }
+
+        historico.asReversed().forEach {
+            texto(
+                "📱 ${it.optString("numero")}\n" +
+                "💰 ${it.optString("valor")} MT\n" +
+                "📦 ${it.optString("mb")} MB\n" +
+                "📅 ${it.optString("data")}"
+            )
+        }
+
+        botao("VOLTAR") { inicio() }
+    }
+
+    private fun registarCompra() {
+        criarTela("REGISTAR COMPRAS")
+
+        texto("📥 CONTROLO DE AQUISIÇÕES", 20f)
+
+        val valor = campo("Valor total da compra em MT")
+
+        botao("GUARDAR COMPRA") {
+            val v = valor.text.toString().toFloatOrNull()
+
+            if (v == null || v <= 0) {
+                aviso("Introduza um valor válido.")
+                return@botao
+            }
+
+            val hoje = dataAtual()
+            val atual = prefs.getFloat("compras_$hoje", 0f)
+
+            prefs.edit()
+                .putFloat("compras_$hoje", atual + v)
+                .apply()
+
+            aviso("Compra registada!")
+            inicio()
+        }
+
+        botao("VOLTAR") { inicio() }
+    }
+
+    private fun relatorios() {
+        criarTela("RELATÓRIOS FINANCEIROS")
+
+        val hoje = dataAtual()
+
+        val vendas = historico
+            .filter { it.optString("data") == hoje }
+            .sumOf { it.optDouble("valor", 0.0) }
+
+        val compras = prefs.getFloat("compras_$hoje", 0f).toDouble()
+
+        texto("📊 RESUMO FINANCEIRO", 20f)
+        texto("💰 VENDAS HOJE: $vendas MT")
+        texto("📥 COMPRAS HOJE: $compras MT")
+        texto("📈 DIFERENÇA: ${vendas - compras} MT")
+        texto("📦 VENDAS CONCLUÍDAS: ${historico.size}")
+        texto("⏳ PENDENTES: ${fila.size}")
+
+        botao("VOLTAR") { inicio() }
+    }
+
+    private fun definicoes() {
+        criarTela("DEFINIÇÕES")
+
+        texto("⚙️ CONFIGURAÇÕES DO SISTEMA", 20f)
+
+        botao("👤 PERFIL DO ADMINISTRADOR") {
+            val input = EditText(this)
+            input.setText(administrador)
+            input.hint = "Nome do administrador"
+
+            AlertDialog.Builder(this)
+                .setTitle("Perfil")
+                .setView(input)
+                .setPositiveButton("GUARDAR") { _, _ ->
+                    administrador = input.text.toString()
+                    guardarDados()
+                    definicoes()
+                }
+                .setNegativeButton("CANCELAR", null)
+                .show()
+        }
+
+        botao("🔐 ALTERAR PALAVRA-PASSE") {
+            val input = EditText(this)
+            input.hint = "Nova palavra-passe"
+
+            AlertDialog.Builder(this)
+                .setTitle("Segurança")
+                .setView(input)
+                .setPositiveButton("GUARDAR") { _, _ ->
+                    senha = input.text.toString()
+                    guardarDados()
+                    aviso("Palavra-passe guardada.")
+                }
+                .setNegativeButton("CANCELAR", null)
+                .show()
+        }
+
+        botao("💾 CÓPIA DE SEGURANÇA") {
+            val dados = JSONObject()
+            dados.put("fila", JSONArray(fila))
+            dados.put("historico", JSONArray(historico))
+            dados.put("clientes", JSONArray(clientes))
+            dados.put("precos", JSONObject(precos))
+
+            AlertDialog.Builder(this)
+                .setTitle("Dados de segurança")
+                .setMessage(dados.toString(2))
+                .setPositiveButton("FECHAR", null)
+                .show()
+        }
+
+        botao("ℹ️ SOBRE O APLICATIVO") {
+            aviso("CIP NET ULTRA 🇲🇿\nVersão 1.0\nCIP NET SERVICES")
+        }
+
+        botao("VOLTAR AO INÍCIO") { inicio() }
+    }
+
+    private fun dataAtual(): String {
+        return java.text.SimpleDateFormat(
+            "yyyy-MM-dd",
+            java.util.Locale.getDefault()
+        ).format(java.util.Date())
+    }
+
+    private fun aviso(mensagem: String) {
+        Toast.makeText(
+            this,
+            mensagem,
+            Toast.LENGTH_LONG
+        ).show()
     }
 }
